@@ -14,6 +14,7 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -65,11 +66,18 @@ final class ConcurrentBookingRequests {
 	}
 
 	static List<Reply> sendTogether(List<Callable<Reply>> requests) throws Exception {
+		return sendTogether(requests, Executors.newFixedThreadPool(requests.size()));
+	}
+
+	static List<Reply> sendTogether(List<Callable<Reply>> requests, ExecutorService executor) throws Exception {
 		CountDownLatch ready = new CountDownLatch(requests.size());
 		CountDownLatch start = new CountDownLatch(1);
-		var executor = Executors.newFixedThreadPool(requests.size());
 		List<Future<Reply>> futures = new ArrayList<>();
-		try {
+		try (AutoCloseable shutdown = () -> {
+			futures.forEach(future -> future.cancel(true));
+			executor.shutdownNow();
+			assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS), "Booking executor did not terminate");
+		}) {
 			for (Callable<Reply> request : requests) {
 				futures.add(executor.submit(() -> {
 					ready.countDown();
@@ -93,10 +101,6 @@ final class ConcurrentBookingRequests {
 			}
 			assertAll("Concurrent booking requests", failures.stream().map(failure -> () -> { throw failure; }));
 			return replies;
-		} finally {
-			futures.forEach(future -> future.cancel(true));
-			executor.shutdownNow();
-			assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS), "Booking executor did not terminate");
 		}
 	}
 
