@@ -19,6 +19,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -236,8 +237,7 @@ class RoomBookingApiTests {
 		LocalDate stayDate = LocalDate.of(2027, 3, 10);
 		createNightlyInventory(guestHouseId, roomTypeId, stayDate, 8);
 
-		MvcResult bookingResult = mockMvc.perform(post(
-						"/api/v1/guest-houses/{guestHouseId}/bookings", guestHouseId)
+		MvcResult bookingResult = mockMvc.perform(bookingPost(guestHouseId)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(objectMapper.writeValueAsBytes(
 						new BookingRequest(roomTypeId, stayDate, 2, "Test Devotee", "0123456789"))))
@@ -257,8 +257,7 @@ class RoomBookingApiTests {
 		assertEquals(6L, inventory.get("remainingRooms").asLong());
 
 		long bookingCountBeforeRejection = bookingRepository.count();
-		MvcResult overCapacityResult = mockMvc.perform(post(
-						"/api/v1/guest-houses/{guestHouseId}/bookings", guestHouseId)
+		MvcResult overCapacityResult = mockMvc.perform(bookingPost(guestHouseId)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(objectMapper.writeValueAsBytes(
 						new BookingRequest(roomTypeId, stayDate, 7, "Another Devotee", "0123456788"))))
@@ -277,16 +276,14 @@ class RoomBookingApiTests {
 		BookingRequest request = new BookingRequest(
 				roomTypeId, LocalDate.of(2027, 3, 11), 1, "Test Devotee", "0123456789");
 
-		MvcResult mismatchResult = mockMvc.perform(post(
-						"/api/v1/guest-houses/{guestHouseId}/bookings", secondHouse)
+		MvcResult mismatchResult = mockMvc.perform(bookingPost(secondHouse)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(objectMapper.writeValueAsBytes(request)))
 			.andExpect(status().isNotFound())
 			.andReturn();
 		assertCommonError(mismatchResult, 404, "NIGHTLY_INVENTORY_NOT_FOUND");
 
-		MvcResult missingInventoryResult = mockMvc.perform(post(
-						"/api/v1/guest-houses/{guestHouseId}/bookings", firstHouse)
+		MvcResult missingInventoryResult = mockMvc.perform(bookingPost(firstHouse)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(objectMapper.writeValueAsBytes(request)))
 			.andExpect(status().isNotFound())
@@ -301,8 +298,7 @@ class RoomBookingApiTests {
 		LocalDate stayDate = LocalDate.of(2027, 3, 12);
 		createNightlyInventory(guestHouseId, roomTypeId, stayDate, 8);
 
-		MvcResult blankPhoneResult = mockMvc.perform(post(
-						"/api/v1/guest-houses/{guestHouseId}/bookings", guestHouseId)
+		MvcResult blankPhoneResult = mockMvc.perform(bookingPost(guestHouseId)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(objectMapper.writeValueAsBytes(
 						new BookingRequest(roomTypeId, stayDate, 1, "Test Devotee", "  "))))
@@ -311,8 +307,7 @@ class RoomBookingApiTests {
 		JsonNode blankPhoneError = assertCommonError(blankPhoneResult, 400, "VALIDATION_ERROR");
 		assertEquals("devoteePhone", blankPhoneError.get("fieldErrors").get(0).get("field").asText());
 
-		MvcResult longPhoneResult = mockMvc.perform(post(
-						"/api/v1/guest-houses/{guestHouseId}/bookings", guestHouseId)
+		MvcResult longPhoneResult = mockMvc.perform(bookingPost(guestHouseId)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(objectMapper.writeValueAsBytes(
 						new BookingRequest(roomTypeId, stayDate, 1, "Test Devotee", "1".repeat(33)))))
@@ -321,8 +316,7 @@ class RoomBookingApiTests {
 		JsonNode longPhoneError = assertCommonError(longPhoneResult, 400, "VALIDATION_ERROR");
 		assertEquals("devoteePhone", longPhoneError.get("fieldErrors").get(0).get("field").asText());
 
-		MvcResult blankNameResult = mockMvc.perform(post(
-						"/api/v1/guest-houses/{guestHouseId}/bookings", guestHouseId)
+		MvcResult blankNameResult = mockMvc.perform(bookingPost(guestHouseId)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(objectMapper.writeValueAsBytes(
 						new BookingRequest(roomTypeId, stayDate, 1, " ", "0123456789"))))
@@ -331,8 +325,7 @@ class RoomBookingApiTests {
 		JsonNode blankNameError = assertCommonError(blankNameResult, 400, "VALIDATION_ERROR");
 		assertEquals("devoteeName", blankNameError.get("fieldErrors").get(0).get("field").asText());
 
-		MvcResult zeroCountResult = mockMvc.perform(post(
-						"/api/v1/guest-houses/{guestHouseId}/bookings", guestHouseId)
+		MvcResult zeroCountResult = mockMvc.perform(bookingPost(guestHouseId)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"roomTypeId\":\"" + roomTypeId + "\",\"stayDate\":\"" + stayDate
 						+ "\",\"roomCount\":0,\"devoteeName\":\"Test Devotee\",\"devoteePhone\":\"0123456789\"}"))
@@ -348,8 +341,7 @@ class RoomBookingApiTests {
 		UUID roomTypeId = createRoomType(guestHouseId, "Deluxe");
 		LocalDate stayDate = LocalDate.of(2027, 3, 13);
 		createNightlyInventory(guestHouseId, roomTypeId, stayDate, 5);
-		MvcResult createResult = mockMvc.perform(post(
-						"/api/v1/guest-houses/{guestHouseId}/bookings", guestHouseId)
+		MvcResult createResult = mockMvc.perform(bookingPost(guestHouseId)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(objectMapper.writeValueAsBytes(
 						new BookingRequest(roomTypeId, stayDate, 1, "Lookup Devotee", "0123456789"))))
@@ -381,7 +373,7 @@ class RoomBookingApiTests {
 		UUID roomTypeId = createRoomType(guestHouseId, "Deluxe");
 		LocalDate stayDate = LocalDate.of(2027, 3, 14);
 		createNightlyInventory(guestHouseId, roomTypeId, stayDate, 8);
-		mockMvc.perform(post("/api/v1/guest-houses/{guestHouseId}/bookings", guestHouseId)
+		mockMvc.perform(bookingPost(guestHouseId)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(objectMapper.writeValueAsBytes(
 						new BookingRequest(roomTypeId, stayDate, 3, "Availability Devotee", "0123456789"))))
@@ -415,6 +407,11 @@ class RoomBookingApiTests {
 			.andExpect(status().isNotFound())
 			.andReturn();
 		assertCommonError(missingResult, 404, "NIGHTLY_INVENTORY_NOT_FOUND");
+	}
+
+	private MockHttpServletRequestBuilder bookingPost(UUID guestHouseId) {
+		return post("/api/v1/guest-houses/{guestHouseId}/bookings", guestHouseId)
+				.header("Idempotency-Key", UUID.randomUUID().toString());
 	}
 
 	private UUID createGuestHouse(String name) throws Exception {

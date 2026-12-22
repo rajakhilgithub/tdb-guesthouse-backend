@@ -1,6 +1,7 @@
 package com.tdb.guesthouse.tdb_backend.roombooking;
 
 import static com.tdb.guesthouse.tdb_backend.roombooking.ConcurrentBookingRequests.assertAvailability;
+import static com.tdb.guesthouse.tdb_backend.roombooking.ConcurrentBookingRequests.assertSameKeyBurst;
 import static com.tdb.guesthouse.tdb_backend.roombooking.ConcurrentBookingRequests.assertTenRoomBurst;
 import static com.tdb.guesthouse.tdb_backend.roombooking.ConcurrentBookingRequests.book;
 import static com.tdb.guesthouse.tdb_backend.roombooking.ConcurrentBookingRequests.createHouse;
@@ -71,6 +72,15 @@ class SharedRoomBookingDatabaseTests {
 					List<Reply> replies = sendTogether(requests);
 					JdbcTemplate jdbc = new JdbcTemplate(new SingleConnectionDataSource(anchor, true));
 					assertTenRoomBurst("Two JVMs", replies, jdbc, night, firstApi, secondApi);
+
+					Night retryNight = createNight(firstApi, houseId, typeId, night.date().plusDays(1), 10);
+					String key = UUID.randomUUID().toString();
+					List<Callable<Reply>> retries = new ArrayList<>();
+					for (int index = 0; index < 25; index++) {
+						retries.add(() -> book(firstApi, retryNight, 1, key));
+						retries.add(() -> book(secondApi, retryNight, 1, key));
+					}
+					assertSameKeyBurst("Two JVMs", sendTogether(retries), jdbc, retryNight, key, 50, firstApi, secondApi);
 				}
 			} finally {
 				server.stop();
@@ -79,12 +89,15 @@ class SharedRoomBookingDatabaseTests {
 	}
 
 	private static Exchange http(HttpClient client, URI baseUri) {
-		return (method, path, body) -> {
+		return (method, path, body, key) -> {
 			HttpRequest.Builder request = HttpRequest.newBuilder(baseUri.resolve(path)).timeout(Duration.ofSeconds(30));
 			if (body.isEmpty()) {
 				request.method(method, HttpRequest.BodyPublishers.noBody());
 			} else {
 				request.header("Content-Type", "application/json").method(method, HttpRequest.BodyPublishers.ofString(body));
+			}
+			if (key != null) {
+				request.header("Idempotency-Key", key);
 			}
 			HttpResponse<String> response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
 			return new Reply(response.statusCode(), response.body());

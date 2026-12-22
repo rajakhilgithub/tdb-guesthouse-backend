@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -22,6 +23,9 @@ import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -50,15 +54,19 @@ final class ConcurrentBookingRequests {
 	}
 
 	private static UUID create(Exchange exchange, String path, Map<String, ?> payload) throws Exception {
-		Reply reply = exchange.send("POST", path, JSON.writeValueAsString(payload));
+		Reply reply = exchange.send("POST", path, JSON.writeValueAsString(payload), null);
 		assertEquals(201, reply.status(), path);
 		return UUID.fromString(reply.body().path("id").asText());
 	}
 
 	static Reply book(Exchange exchange, Night night, int quantity) throws Exception {
+		return book(exchange, night, quantity, UUID.randomUUID().toString());
+	}
+
+	static Reply book(Exchange exchange, Night night, int quantity, String key) throws Exception {
 		Reply reply = exchange.send("POST", night.bookingPath(), JSON.writeValueAsString(Map.of(
 				"roomTypeId", night.typeId(), "stayDate", night.date().toString(), "roomCount", quantity,
-				"devoteeName", "Test Devotee", "devoteePhone", "0123456789")));
+				"devoteeName", "Test Devotee", "devoteePhone", "0123456789")), key);
 		if (reply.status() == 201) {
 			assertEquals(quantity, reply.body().path("roomCount").asInt());
 		}
@@ -126,7 +134,7 @@ final class ConcurrentBookingRequests {
 	}
 
 	static void assertAvailability(Exchange exchange, Night night, int remaining) throws Exception {
-		Reply reply = exchange.send("GET", night.availabilityPath(), "");
+		Reply reply = exchange.send("GET", night.availabilityPath(), "", null);
 		assertEquals(200, reply.status());
 		assertEquals(night.inventoryId().toString(), reply.body().path("id").asText());
 		assertEquals(night.total(), reply.body().path("totalRooms").asInt(-1));
@@ -156,12 +164,56 @@ final class ConcurrentBookingRequests {
 		assertEquals(0, serverErrors);
 		int bookedRooms = assertDatabase(jdbc, night, bookings, 0);
 		assertEquals(10, bookedRooms);
+		assertCompletedKeys(jdbc, night, 10);
 		for (Exchange reader : readers) {
 			assertAvailability(reader, night, 0);
 		}
 		System.out.printf("%s booking burst -- %d created, %d capacity conflicts, %d server errors, "
 				+ "%d remaining, %d booked rooms%n", mode, bookings.size(), capacityConflicts, serverErrors,
 				night.total() - bookedRooms, bookedRooms);
+	}
+
+	static void assertCompletedKeys(JdbcTemplate jdbc, Night night, int expected) {
+		assertEquals(expected, jdbc.queryForObject("""
+				select count(*) from booking_idempotency i join room_bookings b on b.id = i.booking_id
+				where b.nightly_inventory_id = ? and i.response_status = 201 and i.response_body is not null
+				""", Integer.class, night.inventoryId()));
+		assertEquals(0, jdbc.queryForObject("select count(*) from booking_idempotency where booking_id is null",
+				Integer.class));
+	}
+
+	static void assertSameKeyBurst(String mode, List<Reply> replies, JdbcTemplate jdbc, Night night,
+			String key, int expectedResponses, Exchange... readers) throws Exception {
+		assertEquals(expectedResponses, replies.size());
+		Reply first = replies.getFirst();
+		assertEquals(201, first.status());
+		for (Reply reply : replies) {
+			assertEquals(first, reply, "All requests must receive the original successful response");
+		}
+		UUID bookingId = UUID.fromString(first.body().path("bookingId").asText());
+		assertEquals(bookingId, jdbc.queryForObject("select booking_id from booking_idempotency where idempotency_key = ?",
+				UUID.class, key));
+		assertEquals(1, assertDatabase(jdbc, night, Map.of(bookingId, 1), 9));
+		assertCompletedKeys(jdbc, night, 1);
+		for (Exchange reader : readers) {
+			assertAvailability(reader, night, 9);
+		}
+		System.out.printf("%s same-key burst -- %d HTTP 201 responses, 0 server errors, 1 booking, 1 key, 9 remaining%n",
+				mode, replies.size());
+	}
+
+	static Exchange mockMvcExchange(MockMvc mvc) {
+		return (method, path, body, key) -> {
+			var request = request(HttpMethod.valueOf(method), path);
+			if (!body.isEmpty()) {
+				request.contentType(MediaType.APPLICATION_JSON).content(body);
+			}
+			if (key != null) {
+				request.header("Idempotency-Key", key);
+			}
+			var response = mvc.perform(request).andReturn().getResponse();
+			return new Reply(response.getStatus(), response.getContentAsByteArray());
+		};
 	}
 
 	record Night(UUID inventoryId, UUID typeId, LocalDate date, int total, String bookingPath, String availabilityPath) {
@@ -171,10 +223,14 @@ final class ConcurrentBookingRequests {
 		Reply(int status, String body) throws Exception {
 			this(status, JSON.readTree(body));
 		}
+
+		Reply(int status, byte[] body) throws Exception {
+			this(status, JSON.readTree(body));
+		}
 	}
 
 	@FunctionalInterface
 	interface Exchange {
-		Reply send(String method, String path, String body) throws Exception;
+		Reply send(String method, String path, String body, String key) throws Exception;
 	}
 }
