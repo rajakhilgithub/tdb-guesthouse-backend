@@ -1,0 +1,42 @@
+schema: spec-driven
+
+context: |
+  This is a Java 21, Spring Boot 3.x modular monolith for a temple board's
+  guest-house room booking API, developed as a 90-minute coding assessment.
+  Implement functionality incrementally in five independent OpenSpec changes:
+  P1 room booking API, P2 concurrent double-booking prevention, P3 idempotent
+  retries, P4 booking cancellation, and P5 financial-year sequential receipts.
+  Do not combine these milestones or implement features outside the active
+  change.
+
+  Use Spring Data JPA, Hibernate, H2, Jakarta Bean Validation, JUnit 5,
+  Mockito, and Spring Boot Test. Use a package-by-feature REST architecture,
+  constructor injection, Java record DTOs, centralized exception handling,
+  consistent JSON errors, transactional consistency, and database constraints.
+  Prevent booking races at the database level. Use Asia/Kolkata business time
+  and inject java.time.Clock for time-dependent behavior. Avoid unnecessary
+  abstractions, infrastructure, personal-information logging, and overengineering.
+  Do not create additional services.
+
+rules:
+  proposal:
+    - Keep each proposal scoped to one of the five independent milestones.
+    - State non-goals and preserve the existing technical stack.
+  design:
+    - Prefer the simplest design that meets the active milestone and architecture guidelines.
+    - Include database constraints and transaction boundaries where relevant.
+  specs:
+    - Write observable, testable behavior and include relevant edge cases.
+    - Do not specify future milestones as part of the active change.
+  tasks:
+    - Keep tasks small and directly traceable to the active change's requirements.
+    - Include focused automated tests for behavior introduced or changed.
+
+operations:
+  apply:
+    guidance:
+      - Implement only the active change; do not begin later milestones.
+      - Run the focused tests and report their results.
+  archive:
+    guidance:
+      - Archive only after the active change's implementation and tests are complete.

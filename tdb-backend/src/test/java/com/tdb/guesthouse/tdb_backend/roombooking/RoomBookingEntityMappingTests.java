@@ -1,0 +1,157 @@
+package com.tdb.guesthouse.tdb_backend.roombooking;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import java.time.LocalDate;
+import java.time.LocalTime;
+
+import jakarta.persistence.PersistenceException;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+import org.springframework.boot.test.autoconfigure.orm.jpa.TestEntityManager;
+import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import com.tdb.guesthouse.tdb_backend.roombooking.model.Booking;
+import com.tdb.guesthouse.tdb_backend.roombooking.model.GuestHouse;
+import com.tdb.guesthouse.tdb_backend.roombooking.model.NightlyRoomInventory;
+import com.tdb.guesthouse.tdb_backend.roombooking.model.RoomType;
+import com.tdb.guesthouse.tdb_backend.roombooking.repository.NightlyRoomInventoryRepository;
+
+@DataJpaTest
+class RoomBookingEntityMappingTests {
+
+	@Autowired
+	private TestEntityManager entityManager;
+
+	@Autowired
+	private NightlyRoomInventoryRepository inventoryRepository;
+
+	@Autowired
+	private JdbcTemplate jdbcTemplate;
+
+	@Test
+	void persistsAndLoadsBookingThroughGuestHouseAndInventoryRelations() {
+		GuestHouse guestHouse = entityManager.persist(new GuestHouse("Temple Guest House"));
+		RoomType roomType = entityManager.persist(new RoomType(guestHouse, "Standard"));
+		NightlyRoomInventory inventory = entityManager.persist(
+				new NightlyRoomInventory(roomType, LocalDate.of(2027, 1, 15), LocalTime.of(14, 0), 8));
+		Booking booking = entityManager.persist(new Booking(inventory, 2, "Test Devotee", "0123456789"));
+
+		entityManager.flush();
+		entityManager.clear();
+
+		NightlyRoomInventory loadedInventory = entityManager.find(NightlyRoomInventory.class,
+				booking.getNightlyInventory().getId());
+		assertEquals(8, loadedInventory.getAvailableRooms());
+
+		Booking loaded = entityManager.find(Booking.class, booking.getId());
+		assertNotNull(loaded);
+		assertEquals(2, loaded.getRoomCount());
+		assertEquals(LocalDate.of(2027, 1, 15), loaded.getNightlyInventory().getStayDate());
+		assertEquals("Standard", loaded.getNightlyInventory().getRoomType().getName());
+		assertEquals("Temple Guest House",
+				loaded.getNightlyInventory().getRoomType().getGuestHouse().getName());
+	}
+
+	@Test
+	void allowsSameRoomTypeNameUnderDifferentGuestHouses() {
+		GuestHouse first = entityManager.persist(new GuestHouse("First House"));
+		GuestHouse second = entityManager.persist(new GuestHouse("Second House"));
+
+		entityManager.persist(new RoomType(first, "Standard"));
+		entityManager.persist(new RoomType(second, "Standard"));
+
+		entityManager.flush();
+	}
+
+	@Test
+	void rejectsCaseInsensitiveDuplicateRoomTypeNameWithinGuestHouse() {
+		GuestHouse guestHouse = entityManager.persist(new GuestHouse("Guest House"));
+		entityManager.persist(new RoomType(guestHouse, "Standard"));
+		entityManager.persist(new RoomType(guestHouse, "standard"));
+
+		assertThrows(PersistenceException.class, entityManager::flush);
+	}
+
+	@Test
+	void rejectsDuplicateInventoryForRoomTypeAndDate() {
+		GuestHouse guestHouse = entityManager.persist(new GuestHouse("Guest House"));
+		RoomType roomType = entityManager.persist(new RoomType(guestHouse, "Standard"));
+		LocalDate stayDate = LocalDate.of(2027, 1, 15);
+		entityManager.persist(new NightlyRoomInventory(roomType, stayDate, LocalTime.of(14, 0), 8));
+		entityManager.persist(new NightlyRoomInventory(roomType, stayDate, LocalTime.of(15, 0), 10));
+
+		assertThrows(PersistenceException.class, entityManager::flush);
+	}
+
+	@Test
+	void rejectsNonPositiveInventoryCapacity() {
+		GuestHouse guestHouse = entityManager.persist(new GuestHouse("Guest House"));
+		RoomType roomType = entityManager.persist(new RoomType(guestHouse, "Standard"));
+		entityManager.persist(
+				new NightlyRoomInventory(roomType, LocalDate.of(2027, 1, 15), LocalTime.of(14, 0), 0));
+
+		assertThrows(PersistenceException.class, entityManager::flush);
+	}
+
+	@Test
+	void rejectsAvailableRoomCountOutsideCapacityRange() {
+		GuestHouse guestHouse = entityManager.persist(new GuestHouse("Guest House"));
+		RoomType roomType = entityManager.persist(new RoomType(guestHouse, "Standard"));
+		NightlyRoomInventory inventory = entityManager.persist(
+				new NightlyRoomInventory(roomType, LocalDate.of(2027, 1, 15), LocalTime.of(14, 0), 8));
+		entityManager.flush();
+
+		assertThrows(DataAccessException.class, () -> jdbcTemplate.update(
+				"update nightly_room_inventory set available_rooms = ? where id = ?",
+				9, inventory.getId()));
+		assertThrows(DataAccessException.class, () -> jdbcTemplate.update(
+				"update nightly_room_inventory set available_rooms = ? where id = ?",
+				-1, inventory.getId()));
+	}
+
+	@Test
+	void rejectsNonPositiveBookingRoomCount() {
+		GuestHouse guestHouse = entityManager.persist(new GuestHouse("Guest House"));
+		RoomType roomType = entityManager.persist(new RoomType(guestHouse, "Standard"));
+		NightlyRoomInventory inventory = entityManager.persist(
+				new NightlyRoomInventory(roomType, LocalDate.of(2027, 1, 15), LocalTime.of(14, 0), 8));
+		entityManager.persist(new Booking(inventory, 0, "Test Devotee", "0123456789"));
+
+		assertThrows(PersistenceException.class, entityManager::flush);
+	}
+
+	@Test
+	void inventoryLookupsAreScopedToRoomTypeAndStayDate() {
+		GuestHouse firstHouse = entityManager.persist(new GuestHouse("First House"));
+		GuestHouse secondHouse = entityManager.persist(new GuestHouse("Second House"));
+		RoomType firstType = entityManager.persist(new RoomType(firstHouse, "Standard"));
+		RoomType secondType = entityManager.persist(new RoomType(secondHouse, "Standard"));
+		LocalDate stayDate = LocalDate.of(2027, 1, 15);
+		NightlyRoomInventory firstNight = entityManager.persist(
+				new NightlyRoomInventory(firstType, stayDate, LocalTime.of(14, 0), 8));
+		NightlyRoomInventory secondNight = entityManager.persist(
+				new NightlyRoomInventory(firstType, stayDate.plusDays(1), LocalTime.of(14, 0), 8));
+		NightlyRoomInventory otherHouseNight = entityManager.persist(
+				new NightlyRoomInventory(secondType, stayDate, LocalTime.of(14, 0), 8));
+		entityManager.flush();
+		entityManager.clear();
+
+		assertEquals(8, inventoryRepository.findByRoomType_IdAndStayDate(firstType.getId(), stayDate)
+				.orElseThrow().getAvailableRooms());
+		assertEquals(8, inventoryRepository.findByRoomType_IdAndStayDate(firstType.getId(), stayDate.plusDays(1))
+				.orElseThrow().getAvailableRooms());
+		assertEquals(8, inventoryRepository.findByRoomType_IdAndStayDate(secondType.getId(), stayDate)
+				.orElseThrow().getAvailableRooms());
+		assertEquals(firstNight.getId(),
+				inventoryRepository.findByRoomType_IdAndStayDate(firstType.getId(), stayDate).orElseThrow().getId());
+		assertFalse(inventoryRepository.findByRoomType_IdAndRoomType_GuestHouse_IdAndStayDate(
+				firstType.getId(), secondHouse.getId(), stayDate).isPresent());
+	}
+}
