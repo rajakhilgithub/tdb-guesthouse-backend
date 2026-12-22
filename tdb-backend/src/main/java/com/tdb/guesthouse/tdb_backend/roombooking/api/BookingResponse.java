@@ -8,11 +8,13 @@ public record BookingResponse(
 		UUID bookingId,
 		UUID guestHouseId,
 		String guestHouseName,
+		String guestHouseCode,
 		UUID roomTypeId,
 		String roomTypeName,
 		LocalDate stayDate,
 		LocalTime checkInTime,
 		int roomCount,
 		String devoteeName,
-		String devoteePhone) {
+		String devoteePhone,
+		String receiptNumber) {
 }

@@ -12,6 +12,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -21,6 +23,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.stream.IntStream;
 import java.util.stream.Collectors;
 
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -192,9 +195,17 @@ final class ConcurrentBookingRequests {
 	static void assertTenRoomBurst(String mode, List<Reply> replies, JdbcTemplate jdbc, Night night,
 			Exchange... readers) throws Exception {
 		Map<UUID, Integer> bookings = successfulBookings(replies, night);
+		Set<String> receipts = new TreeSet<>(replies.stream()
+				.filter(reply -> reply.status() == 201)
+				.map(reply -> reply.body().path("receiptNumber").asText())
+				.toList());
 		long capacityConflicts = replies.stream().filter(reply -> reply.status() == 409).count();
 		long serverErrors = replies.stream().filter(reply -> reply.status() >= 500).count();
 		assertEquals(10, bookings.size());
+		assertEquals(10, receipts.size());
+		assertEquals(IntStream.rangeClosed(1, 10).boxed().toList(),
+				receipts.stream().map(receipt -> Integer.parseInt(receipt.substring(receipt.lastIndexOf('/') + 1)))
+						.sorted().toList());
 		assertEquals(40, capacityConflicts);
 		assertEquals(0, serverErrors);
 		int bookedRooms = assertDatabase(jdbc, night, bookings, 0);

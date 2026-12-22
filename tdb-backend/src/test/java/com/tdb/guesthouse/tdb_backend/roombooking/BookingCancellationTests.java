@@ -89,22 +89,30 @@ class BookingCancellationTests {
 		Night night = inventory(2);
 		Reply creation = book(exchange, night, 2);
 		UUID bookingId = bookingId(creation);
+		String receiptNumber = creation.body().path("receiptNumber").asText();
+		assertTrue(receiptNumber.matches("GH[0-9]{8}/[0-9]{4}-[0-9]{2}/[0-9]{6}"));
 		UUID houseId = UUID.fromString(creation.body().path("guestHouseId").asText());
 		Night other = createNight(exchange, houseId, night.typeId(), night.date().plusDays(1), 3);
 		assertAvailability(exchange, night, 0);
 		Reply confirmed = get(bookingId);
 		assertEquals("CONFIRMED", confirmed.body().path("status").asText());
 		assertTrue(confirmed.body().path("cancelledAt").isNull());
+		assertEquals(receiptNumber, confirmed.body().path("receiptNumber").asText());
 		creation.body().fields().forEachRemaining(field -> assertEquals(field.getValue(), confirmed.body().get(field.getKey())));
 
 		Reply cancelled = cancel(exchange, bookingId);
 		assertCancelled(cancelled, bookingId, BEFORE_CHECK_IN);
+		assertEquals(receiptNumber, cancelled.body().path("receiptNumber").asText());
 		assertEquals(2, cancelled.body().path("roomCount").asInt());
 		assertEquals(cancelled, get(bookingId));
+		Reply laterBooking = book(exchange, night, 1);
+		assertEquals(receiptNumber.substring(0, receiptNumber.lastIndexOf('/') + 1) + "000002",
+				laterBooking.body().path("receiptNumber").asText());
+		assertEquals(receiptNumber, get(bookingId).body().path("receiptNumber").asText());
 		assertAvailability(exchange, other, 3);
-		assertState(night, bookingId, "CANCELLED", BEFORE_CHECK_IN, 2);
-		assertEquals(1, historicalRows(night));
-		System.out.println("Sold-out cancellation -- HTTP 200, 1 cancelled booking, 2 rooms restored, 2 remaining");
+		assertState(night, bookingId, "CANCELLED", BEFORE_CHECK_IN, 1);
+		assertEquals(2, historicalRows(night));
+		System.out.println("Sold-out cancellation -- HTTP 200, 1 cancelled booking, next receipt preserved, 1 remaining");
 	}
 
 	@ParameterizedTest
