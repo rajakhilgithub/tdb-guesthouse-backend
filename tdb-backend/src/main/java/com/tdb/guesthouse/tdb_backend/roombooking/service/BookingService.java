@@ -24,14 +24,17 @@ public class BookingService {
 
 	private final NightlyRoomInventoryRepository inventoryRepository;
 	private final BookingRepository bookingRepository;
+	private final ReceiptNumberService receiptNumbers;
 	private final Clock clock;
 
 	public BookingService(
 			NightlyRoomInventoryRepository inventoryRepository,
 			BookingRepository bookingRepository,
+			ReceiptNumberService receiptNumbers,
 			Clock clock) {
 		this.inventoryRepository = inventoryRepository;
 		this.bookingRepository = bookingRepository;
+		this.receiptNumbers = receiptNumbers;
 		this.clock = clock;
 	}
 
@@ -51,8 +54,11 @@ public class BookingService {
 
 		NightlyRoomInventory inventory = inventoryRepository.findForBookingById(inventoryId)
 				.orElseThrow(() -> new IllegalStateException("Reserved inventory could not be loaded"));
+		Instant createdAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
+		String receiptNumber = receiptNumbers.allocate(
+				inventory.getRoomType().getGuestHouse().getId(), createdAt);
 		Booking booking = bookingRepository.saveAndFlush(new Booking(
-				inventory, request.roomCount(), request.devoteeName(), request.devoteePhone()));
+				inventory, request.roomCount(), request.devoteeName(), request.devoteePhone(), createdAt, receiptNumber));
 		return response(booking);
 	}
 
@@ -104,12 +110,14 @@ public class BookingService {
 				booking.getId(),
 				roomType.getGuestHouse().getId(),
 				roomType.getGuestHouse().getName(),
+				roomType.getGuestHouse().getCode(),
 				roomType.getId(),
 				roomType.getName(),
 				inventory.getStayDate(),
 				inventory.getCheckInTime(),
 				booking.getRoomCount(),
 				booking.getDevoteeName(),
-				booking.getDevoteePhone());
+				booking.getDevoteePhone(),
+				booking.getReceiptNumber());
 	}
 }

@@ -4,11 +4,13 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.util.UUID;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalTime;
 
@@ -17,6 +19,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -29,6 +32,7 @@ import com.tdb.guesthouse.tdb_backend.roombooking.api.BookingResponse;
 import com.tdb.guesthouse.tdb_backend.roombooking.api.NightlyInventoryRequest;
 import com.tdb.guesthouse.tdb_backend.roombooking.api.RoomTypeRequest;
 import com.tdb.guesthouse.tdb_backend.roombooking.repository.BookingRepository;
+import com.tdb.guesthouse.tdb_backend.roombooking.repository.GuestHouseRepository;
 import com.tdb.guesthouse.tdb_backend.roombooking.repository.NightlyRoomInventoryRepository;
 import com.tdb.guesthouse.tdb_backend.roombooking.service.BookingService;
 import com.tdb.guesthouse.tdb_backend.roombooking.service.NightlyInventoryService;
@@ -51,6 +55,15 @@ class RoomBookingApiTests {
 	private BookingRepository bookingRepository;
 
 	@Autowired
+	private GuestHouseRepository guestHouseRepository;
+
+	@Autowired
+	private JdbcTemplate jdbc;
+
+	@Autowired
+	private Clock clock;
+
+	@Autowired
 	private NightlyRoomInventoryRepository inventoryRepository;
 
 	@Autowired
@@ -64,6 +77,20 @@ class RoomBookingApiTests {
 		assertNotNull(firstId);
 		assertNotNull(secondId);
 		assertNotEquals(firstId, secondId);
+	}
+
+	@Test
+	void assignsUniqueStableCodesAndReturnsThemWhenCreatingGuestHouses() throws Exception {
+		JsonNode firstResponse = createGuestHouseResponse("First Coded House");
+		JsonNode secondResponse = createGuestHouseResponse("Second Coded House");
+		String firstCode = firstResponse.get("code").asText();
+		String secondCode = secondResponse.get("code").asText();
+		UUID firstId = UUID.fromString(firstResponse.get("id").asText());
+
+		assertTrue(firstCode.matches("GH[0-9]{8}"));
+		assertTrue(secondCode.matches("GH[0-9]{8}"));
+		assertNotEquals(firstCode, secondCode);
+		assertEquals(firstCode, guestHouseRepository.findById(firstId).orElseThrow().getCode());
 	}
 
 	@Test
@@ -200,6 +227,8 @@ class RoomBookingApiTests {
 		BookingResponse booking = bookingService.create(guestHouseId,
 				new BookingRequest(roomTypeId, stayDate, 2, "Test Devotee", "0123456789"));
 		assertNotNull(booking.bookingId());
+		assertEquals(guestHouseRepository.findById(guestHouseId).orElseThrow().getCode(), booking.guestHouseCode());
+		assertTrue(booking.receiptNumber().matches("GH[0-9]{8}/[0-9]{4}-[0-9]{2}/000001"));
 		assertEquals(6, inventoryRepository.findByRoomType_IdAndStayDate(roomTypeId, stayDate)
 				.orElseThrow().getAvailableRooms());
 		assertEquals(6L, inventoryService.get(guestHouseId, roomTypeId, stayDate).remainingRooms());
@@ -212,6 +241,9 @@ class RoomBookingApiTests {
 		assertEquals(bookingCountBeforeRejection, bookingRepository.count());
 		assertEquals(6, inventoryRepository.findByRoomType_IdAndStayDate(roomTypeId, stayDate)
 				.orElseThrow().getAvailableRooms());
+		BookingResponse nextBooking = bookingService.create(guestHouseId,
+				new BookingRequest(roomTypeId, stayDate, 1, "Another Devotee", "0123456788"));
+		assertTrue(nextBooking.receiptNumber().endsWith("/000002"));
 	}
 
 	@Test
@@ -228,6 +260,17 @@ class RoomBookingApiTests {
 		assertEquals(8, inventoryRepository.findByRoomType_IdAndStayDate(roomTypeId, stayDate)
 				.orElseThrow().getAvailableRooms());
 		assertEquals(bookingCountBeforeFailure, bookingRepository.count());
+		LocalDate businessDate = LocalDate.now(clock);
+		int financialYearStart = businessDate.getMonthValue() >= 4
+				? businessDate.getYear() : businessDate.getYear() - 1;
+		assertEquals(0, jdbc.queryForObject("""
+				SELECT COUNT(*) FROM receipt_counters
+				WHERE guest_house_id = ? AND financial_year_start = ?
+				""", Integer.class, guestHouseId, financialYearStart));
+
+		BookingResponse retry = bookingService.create(guestHouseId,
+				new BookingRequest(roomTypeId, stayDate, 1, "Valid Devotee", "0123456789"));
+		assertTrue(retry.receiptNumber().endsWith("/000001"));
 	}
 
 	@Test
@@ -246,6 +289,10 @@ class RoomBookingApiTests {
 		JsonNode booking = objectMapper.readTree(bookingResult.getResponse().getContentAsByteArray());
 		assertEquals(2, booking.get("roomCount").asInt());
 		assertEquals(guestHouseId.toString(), booking.get("guestHouseId").asText());
+		String guestHouseCode = guestHouseRepository.findById(guestHouseId).orElseThrow().getCode();
+		assertEquals(guestHouseCode, booking.get("guestHouseCode").asText());
+		assertTrue(booking.get("receiptNumber").asText().matches(
+				guestHouseCode + "/[0-9]{4}-[0-9]{2}/[0-9]{6}"));
 
 		MvcResult inventoryResult = mockMvc.perform(get(
 						"/api/v1/guest-houses/{guestHouseId}/room-types/{roomTypeId}/nights/{stayDate}",
@@ -359,6 +406,7 @@ class RoomBookingApiTests {
 		assertEquals("Lookup Devotee", booking.get("devoteeName").asText());
 		assertEquals("0123456789", booking.get("devoteePhone").asText());
 		assertEquals(1, booking.get("roomCount").asInt());
+		assertTrue(booking.hasNonNull("receiptNumber"));
 
 		MvcResult missingResult = mockMvc.perform(get("/api/v1/bookings/{bookingId}", UUID.randomUUID()))
 			.andExpect(status().isNotFound())
@@ -415,6 +463,11 @@ class RoomBookingApiTests {
 	}
 
 	private UUID createGuestHouse(String name) throws Exception {
+		JsonNode response = createGuestHouseResponse(name);
+		return UUID.fromString(response.get("id").asText());
+	}
+
+	private JsonNode createGuestHouseResponse(String name) throws Exception {
 		MvcResult result = mockMvc.perform(post("/api/v1/guest-houses")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(objectMapper.writeValueAsBytes(new GuestHouseRequest(name))))
@@ -422,7 +475,7 @@ class RoomBookingApiTests {
 			.andReturn();
 		JsonNode response = objectMapper.readTree(result.getResponse().getContentAsByteArray());
 		assertEquals(name, response.get("name").asText());
-		return UUID.fromString(response.get("id").asText());
+		return response;
 	}
 
 	private UUID createRoomType(UUID guestHouseId, String name) throws Exception {

@@ -11,11 +11,13 @@ import static com.tdb.guesthouse.tdb_backend.roombooking.ConcurrentBookingReques
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.time.LocalDate;
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -55,6 +57,9 @@ class BookingIdempotencyApiTests {
 	@Autowired
 	private ObjectMapper json;
 
+	@Autowired
+	private Clock clock;
+
 	private Exchange exchange;
 
 	@BeforeEach
@@ -75,6 +80,7 @@ class BookingIdempotencyApiTests {
 		var booking = json.readTree(first.getContentAsByteArray());
 		UUID bookingId = UUID.fromString(booking.path("bookingId").asText());
 		assertEquals(quantity, booking.path("roomCount").asInt());
+		assertTrue(booking.path("receiptNumber").isTextual());
 		assertEquals(bookingId, jdbc.queryForObject("select booking_id from booking_idempotency where idempotency_key = ?",
 				UUID.class, key));
 		assertEquals(first.getContentAsString(), jdbc.queryForObject(
@@ -196,6 +202,40 @@ class BookingIdempotencyApiTests {
 		assertEquals(201, booking.status());
 		assertDatabase(jdbc, night, Map.of(bookingId(booking), 2), 8);
 		assertCompletedKeys(jdbc, night, 1);
+	}
+
+	@Test
+	void snapshotFailureRollsBackBookingInventoryAndReceiptAllocation() throws Exception {
+		Night night = inventory(2);
+		String key = UUID.randomUUID().toString();
+		String constraint = "reject_snapshot_" + key.replace("-", "");
+		UUID guestHouseId = jdbc.queryForObject("""
+				SELECT guest_house_id FROM room_types WHERE id = ?
+				""", UUID.class, night.typeId());
+		LocalDate businessDate = LocalDate.now(clock);
+		int financialYearStart = businessDate.getMonthValue() >= 4
+				? businessDate.getYear() : businessDate.getYear() - 1;
+		String sqlLiteralKey = key.replace("'", "''");
+		jdbc.execute("ALTER TABLE booking_idempotency ADD CONSTRAINT " + constraint
+				+ " CHECK (idempotency_key <> '" + sqlLiteralKey + "' OR response_body IS NULL)");
+		try {
+			submit(night.bookingPath(), json.writeValueAsString(booking(night, 1)), key)
+					.andExpect(status().isConflict());
+		} finally {
+			jdbc.execute("ALTER TABLE booking_idempotency DROP CONSTRAINT " + constraint);
+		}
+
+		assertKeyMissing(key);
+		assertDatabase(jdbc, night, Map.of(), 2);
+		assertEquals(0, jdbc.queryForObject("""
+				SELECT COUNT(*) FROM receipt_counters
+				WHERE guest_house_id = ? AND financial_year_start = ?
+				""", Integer.class, guestHouseId, financialYearStart));
+
+		Reply retry = exchange.send("POST", night.bookingPath(),
+				json.writeValueAsString(booking(night, 1)), key);
+		assertEquals(201, retry.status());
+		assertTrue(retry.body().path("receiptNumber").asText().endsWith("/000001"));
 	}
 
 	private Night inventory(int capacity) throws Exception {
