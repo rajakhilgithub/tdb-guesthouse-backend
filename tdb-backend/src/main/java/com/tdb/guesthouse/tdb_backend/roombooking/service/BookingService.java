@@ -1,13 +1,19 @@
 package com.tdb.guesthouse.tdb_backend.roombooking.service;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.tdb.guesthouse.tdb_backend.roombooking.api.BookingDetailsResponse;
 import com.tdb.guesthouse.tdb_backend.roombooking.api.BookingRequest;
 import com.tdb.guesthouse.tdb_backend.roombooking.api.BookingResponse;
 import com.tdb.guesthouse.tdb_backend.roombooking.model.Booking;
+import com.tdb.guesthouse.tdb_backend.roombooking.model.BookingStatus;
 import com.tdb.guesthouse.tdb_backend.roombooking.model.NightlyRoomInventory;
 import com.tdb.guesthouse.tdb_backend.roombooking.model.RoomType;
 import com.tdb.guesthouse.tdb_backend.roombooking.repository.BookingRepository;
@@ -18,12 +24,15 @@ public class BookingService {
 
 	private final NightlyRoomInventoryRepository inventoryRepository;
 	private final BookingRepository bookingRepository;
+	private final Clock clock;
 
 	public BookingService(
 			NightlyRoomInventoryRepository inventoryRepository,
-			BookingRepository bookingRepository) {
+			BookingRepository bookingRepository,
+			Clock clock) {
 		this.inventoryRepository = inventoryRepository;
 		this.bookingRepository = bookingRepository;
+		this.clock = clock;
 	}
 
 	@Transactional
@@ -48,11 +57,44 @@ public class BookingService {
 	}
 
 	@Transactional(readOnly = true)
-	public BookingResponse get(UUID bookingId) {
+	public BookingDetailsResponse get(UUID bookingId) {
 		Booking booking = bookingRepository.findById(bookingId)
 				.orElseThrow(() -> RoomBookingException.notFound(
 						"BOOKING_NOT_FOUND", "The booking was not found"));
-		return response(booking);
+		return details(booking);
+	}
+
+	@Transactional
+	public BookingDetailsResponse cancel(UUID bookingId) {
+		Booking booking = bookingRepository.findByIdForUpdate(bookingId)
+				.orElseThrow(() -> RoomBookingException.notFound(
+						"BOOKING_NOT_FOUND", "The booking was not found"));
+		if (booking.getStatus() == BookingStatus.CANCELLED) {
+			return details(booking);
+		}
+
+		NightlyRoomInventory inventory = booking.getNightlyInventory();
+		Instant checkIn = inventory.getStayDate().atTime(inventory.getCheckInTime()).atZone(clock.getZone()).toInstant();
+		Instant now = clock.instant();
+		if (!now.isBefore(checkIn)) {
+			throw RoomBookingException.conflict("CANCELLATION_WINDOW_CLOSED", "Scheduled check-in has been reached");
+		}
+		if (inventoryRepository.restoreRooms(inventory.getId(), booking.getRoomCount()) != 1) {
+			throw new IllegalStateException("Booking inventory could not be restored");
+		}
+
+		// The bulk update clears managed entities, but the booking lock remains held by this transaction.
+		Booking managedBooking = bookingRepository.findById(bookingId)
+				.orElseThrow(() -> new IllegalStateException("Locked booking could not be loaded"));
+		managedBooking.cancel(now.truncatedTo(ChronoUnit.MICROS));
+		bookingRepository.flush();
+		return details(managedBooking);
+	}
+
+	private BookingDetailsResponse details(Booking booking) {
+		Instant cancelledAt = booking.getCancelledAt();
+		return new BookingDetailsResponse(response(booking), booking.getStatus(),
+				cancelledAt == null ? null : OffsetDateTime.ofInstant(cancelledAt, clock.getZone()));
 	}
 
 	private BookingResponse response(Booking booking) {

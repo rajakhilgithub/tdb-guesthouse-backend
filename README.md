@@ -71,6 +71,36 @@ curl -i -X POST http://localhost:8080/api/v1/guest-houses/00000000-0000-0000-000
 - `409 IDEMPOTENCY_CONFLICT` means a successful booking already used the key with different details. `409 INSUFFICIENT_CAPACITY` still applies to new booking attempts when rooms are unavailable.
 - `503 IDEMPOTENCY_RETRY_LATER` means the key claim timed out. Retry with backoff using the same key and details.
 
+## Cancel a booking
+
+Use the booking ID from the creation response to cancel the entire booking.
+The cancellation endpoint takes no request body or idempotency key.
+
+```sh
+curl -i -X POST http://localhost:8080/api/v1/bookings/00000000-0000-0000-0000-000000000003/cancel
+```
+
+- `200 OK` returns the existing booking details with `status` set to `CANCELLED` and an ISO timestamp in `cancelledAt`. The original room count becomes available again on the same night.
+- Repeating a cancellation, even after check-in, returns `200` with the first cancellation timestamp and restores no additional rooms.
+- A confirmed booking can be cancelled strictly before its scheduled check-in in `Asia/Kolkata`. At or after check-in, the API returns `409 CANCELLATION_WINDOW_CLOSED`.
+- An unknown ID returns `404 BOOKING_NOT_FOUND`. A malformed ID returns `400 MALFORMED_REQUEST`.
+
+`GET /api/v1/bookings/{bookingId}` returns the current `status` and
+`cancelledAt`. For a confirmed booking, `cancelledAt` is `null`. Retrying the
+original creation request with its key still returns the original `201`
+response, even after cancellation.
+
+### Upgrade an existing H2 database for cancellation
+
+Pause booking traffic and apply
+[`booking-cancellation-h2.sql`](tdb-backend/src/main/resources/db/booking-cancellation-h2.sql)
+once to the existing database using H2's SQL tooling before deploying P4.
+The repeatable script defaults existing bookings to `CONFIRMED` with a null
+cancellation timestamp and installs the state constraint. It preserves
+booking IDs, availability, and stored creation responses. In shared H2 mode,
+apply it against the common database and start the application instances with
+`ddl-auto=validate`. Hibernate creates the schema for fresh databases.
+
 ## Test
 
 From `tdb-backend/`:

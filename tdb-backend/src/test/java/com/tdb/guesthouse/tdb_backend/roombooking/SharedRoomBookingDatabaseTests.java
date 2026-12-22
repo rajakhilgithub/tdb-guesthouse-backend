@@ -1,13 +1,16 @@
 package com.tdb.guesthouse.tdb_backend.roombooking;
 
 import static com.tdb.guesthouse.tdb_backend.roombooking.ConcurrentBookingRequests.assertAvailability;
+import static com.tdb.guesthouse.tdb_backend.roombooking.ConcurrentBookingRequests.assertCancellationBurst;
 import static com.tdb.guesthouse.tdb_backend.roombooking.ConcurrentBookingRequests.assertSameKeyBurst;
 import static com.tdb.guesthouse.tdb_backend.roombooking.ConcurrentBookingRequests.assertTenRoomBurst;
 import static com.tdb.guesthouse.tdb_backend.roombooking.ConcurrentBookingRequests.book;
+import static com.tdb.guesthouse.tdb_backend.roombooking.ConcurrentBookingRequests.cancel;
 import static com.tdb.guesthouse.tdb_backend.roombooking.ConcurrentBookingRequests.createHouse;
 import static com.tdb.guesthouse.tdb_backend.roombooking.ConcurrentBookingRequests.createNight;
 import static com.tdb.guesthouse.tdb_backend.roombooking.ConcurrentBookingRequests.createRoomType;
 import static com.tdb.guesthouse.tdb_backend.roombooking.ConcurrentBookingRequests.sendTogether;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -81,6 +84,19 @@ class SharedRoomBookingDatabaseTests {
 						retries.add(() -> book(secondApi, retryNight, 1, key));
 					}
 					assertSameKeyBurst("Two JVMs", sendTogether(retries), jdbc, retryNight, key, 50, firstApi, secondApi);
+
+					Night cancelNight = createNight(firstApi, houseId, typeId, CancellationTestClock.STAY_DATE.plusDays(2), 10);
+					Reply created = book(firstApi, cancelNight, 2);
+					assertEquals(201, created.status());
+					UUID bookingId = UUID.fromString(created.body().path("bookingId").asText());
+					assertAvailability(secondApi, cancelNight, 8);
+					List<Callable<Reply>> cancellations = new ArrayList<>();
+					for (int index = 0; index < 25; index++) {
+						cancellations.add(() -> cancel(firstApi, bookingId));
+						cancellations.add(() -> cancel(secondApi, bookingId));
+					}
+					assertCancellationBurst("Two JVMs", sendTogether(cancellations), jdbc, cancelNight, bookingId, 50,
+							firstApi, secondApi);
 				}
 			} finally {
 				server.stop();
@@ -109,7 +125,8 @@ class SharedRoomBookingDatabaseTests {
 		private static final String READY_PORT = "BOOKING_TEST_READY_PORT=";
 
 		public static void main(String[] args) {
-			var context = (WebServerApplicationContext) SpringApplication.run(TdbBackendApplication.class, args);
+			var context = (WebServerApplicationContext) SpringApplication.run(
+					new Class<?>[] { TdbBackendApplication.class, CancellationTestClock.Config.class }, args);
 			System.out.println(READY_PORT + context.getWebServer().getPort());
 		}
 	}

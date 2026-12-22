@@ -3,6 +3,7 @@ package com.tdb.guesthouse.tdb_backend.roombooking;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.time.LocalDate;
@@ -19,6 +20,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import com.tdb.guesthouse.tdb_backend.roombooking.model.Booking;
+import com.tdb.guesthouse.tdb_backend.roombooking.model.BookingStatus;
 import com.tdb.guesthouse.tdb_backend.roombooking.model.GuestHouse;
 import com.tdb.guesthouse.tdb_backend.roombooking.model.NightlyRoomInventory;
 import com.tdb.guesthouse.tdb_backend.roombooking.model.RoomType;
@@ -54,6 +56,8 @@ class RoomBookingEntityMappingTests {
 		Booking loaded = entityManager.find(Booking.class, booking.getId());
 		assertNotNull(loaded);
 		assertEquals(2, loaded.getRoomCount());
+		assertEquals(BookingStatus.CONFIRMED, loaded.getStatus());
+		assertNull(loaded.getCancelledAt());
 		assertEquals(LocalDate.of(2027, 1, 15), loaded.getNightlyInventory().getStayDate());
 		assertEquals("Standard", loaded.getNightlyInventory().getRoomType().getName());
 		assertEquals("Temple Guest House",
@@ -143,6 +147,40 @@ class RoomBookingEntityMappingTests {
 
 		assertEquals(1, inventoryRepository.reserveRooms(inventoryId, 2));
 		assertEquals(0, inventoryRepository.findForBookingById(inventoryId).orElseThrow().getAvailableRooms());
+	}
+
+	@Test
+	void bookingStateAndCancellationTimestampMustAgree() {
+		GuestHouse house = entityManager.persist(new GuestHouse("State House"));
+		RoomType type = entityManager.persist(new RoomType(house, "Standard"));
+		NightlyRoomInventory inventory = entityManager.persist(
+				new NightlyRoomInventory(type, LocalDate.of(2027, 1, 15), LocalTime.of(14, 0), 2));
+		Booking booking = entityManager.persistAndFlush(new Booking(inventory, 2, "Test Devotee", "0123456789"));
+
+		assertThrows(DataAccessException.class, () -> jdbcTemplate.update(
+				"update room_bookings set status = 'CANCELLED' where id = ?", booking.getId()));
+		assertThrows(DataAccessException.class, () -> jdbcTemplate.update(
+				"update room_bookings set cancelled_at = current_timestamp where id = ?", booking.getId()));
+		assertThrows(DataAccessException.class, () -> jdbcTemplate.update(
+				"update room_bookings set status = 'UNKNOWN' where id = ?", booking.getId()));
+	}
+
+	@Test
+	void restoresOnlyTheTargetInventoryAndOnlyWithinCapacity() {
+		GuestHouse house = entityManager.persist(new GuestHouse("Restoration House"));
+		RoomType type = entityManager.persist(new RoomType(house, "Standard"));
+		LocalDate stayDate = LocalDate.of(2027, 1, 15);
+		UUID target = entityManager.persist(new NightlyRoomInventory(type, stayDate, LocalTime.of(14, 0), 4)).getId();
+		UUID other = entityManager.persist(new NightlyRoomInventory(type, stayDate.plusDays(1), LocalTime.of(14, 0), 4))
+				.getId();
+		assertEquals(1, inventoryRepository.reserveRooms(target, 2));
+		assertEquals(1, inventoryRepository.reserveRooms(other, 3));
+
+		assertEquals(0, inventoryRepository.restoreRooms(target, 3));
+		assertEquals(2, inventoryRepository.findById(target).orElseThrow().getAvailableRooms());
+		assertEquals(1, inventoryRepository.restoreRooms(target, 2));
+		assertEquals(4, inventoryRepository.findById(target).orElseThrow().getAvailableRooms());
+		assertEquals(1, inventoryRepository.findById(other).orElseThrow().getAvailableRooms());
 	}
 
 	@Test
