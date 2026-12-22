@@ -52,6 +52,25 @@ The default embedded URL is for single-instance development. Booking writes
 use a 10-second H2 lock wait per connection, configurable through
 `spring.datasource.hikari.connection-init-sql`.
 
+## Create a booking and retry safely
+
+Booking creation requires one `Idempotency-Key` header. Generate and save a
+unique key for each new booking before the first request. If the response is
+lost or a transient error occurs, reuse the same key and booking details.
+Use your guest house ID, room type ID, and an inventory date that exists.
+
+```sh
+curl -i -X POST http://localhost:8080/api/v1/guest-houses/00000000-0000-0000-0000-000000000001/bookings \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: 743fc061-d663-4a6f-abdb-812ebd9c4c62' \
+  -d '{"roomTypeId":"00000000-0000-0000-0000-000000000002","stayDate":"2027-03-10","roomCount":2,"devoteeName":"Test Devotee","devoteePhone":"0123456789"}'
+```
+
+- `201 Created` returns the booking. A retry of that successful request returns the same status, body, and booking ID, even if inventory has sold out.
+- `400 VALIDATION_ERROR` includes a field error for a missing or invalid key. Keys are case-sensitive and accept 1 to 128 ASCII letters, digits, `.`, `_`, `~`, or `-`.
+- `409 IDEMPOTENCY_CONFLICT` means a successful booking already used the key with different details. `409 INSUFFICIENT_CAPACITY` still applies to new booking attempts when rooms are unavailable.
+- `503 IDEMPOTENCY_RETRY_LATER` means the key claim timed out. Retry with backoff using the same key and details.
+
 ## Test
 
 From `tdb-backend/`:

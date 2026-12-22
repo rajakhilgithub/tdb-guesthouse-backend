@@ -1,6 +1,7 @@
 package com.tdb.guesthouse.tdb_backend.roombooking;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -10,6 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import java.sql.Connection;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.OffsetDateTime;
 import java.util.UUID;
 
 import javax.sql.DataSource;
@@ -20,6 +22,7 @@ import org.junit.jupiter.api.Timeout;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
@@ -54,9 +57,11 @@ class RoomBookingTransactionTests {
 	private UUID guestHouseId;
 	private UUID roomTypeId;
 	private UUID inventoryId;
+	private String key;
 
 	@BeforeEach
 	void createCommittedInventory() {
+		key = UUID.randomUUID().toString();
 		guestHouseId = guestHouseService.create(new GuestHouseRequest("Transaction House")).id();
 		roomTypeId = roomTypeService.create(guestHouseId, new RoomTypeRequest("Standard")).id();
 		inventoryId = inventoryService.create(guestHouseId, roomTypeId,
@@ -71,12 +76,14 @@ class RoomBookingTransactionTests {
 		try {
 			assertError(book(), 409, "RESOURCE_CONFLICT");
 			assertInventory(CAPACITY, 0);
+			assertKeyCount(0);
 		} finally {
 			jdbc.execute("alter table room_bookings drop constraint " + constraint);
 		}
 
 		book().andExpect(status().isCreated()).andExpect(jsonPath("$.roomCount").value(CAPACITY));
 		assertInventory(0, 1);
+		assertKeyCount(1);
 	}
 
 	@Test
@@ -94,13 +101,98 @@ class RoomBookingTransactionTests {
 			}
 		}
 		assertInventory(CAPACITY, 0);
+		assertKeyCount(0);
+	}
+
+	@Test
+	void unrelatedBookingUniqueViolationRollsBackAndDoesNotReplay() throws Exception {
+		book(UUID.randomUUID().toString(), 1).andExpect(status().isCreated());
+		String column = "unique_booking_" + inventoryId.toString().replace("-", "");
+		jdbc.execute("alter table room_bookings add column " + column
+				+ " uuid generated always as (case when nightly_inventory_id = UUID '" + inventoryId
+				+ "' then nightly_inventory_id end) unique");
+		try {
+			assertError(book(key, 1), 409, "RESOURCE_CONFLICT");
+			assertInventory(1, 1);
+			assertKeyCount(0);
+		} finally {
+			jdbc.execute("alter table room_bookings drop column " + column);
+		}
+		book(key, 1).andExpect(status().isCreated());
+		assertInventory(0, 2);
+		assertKeyCount(1);
+	}
+
+	@Test
+	void failedSnapshotWriteRollsBackTheBookingAndReservation() throws Exception {
+		String constraint = "reject_snapshot_" + inventoryId.toString().replace("-", "");
+		jdbc.execute("alter table booking_idempotency add constraint " + constraint
+				+ " check (idempotency_key <> '" + key + "' or response_status is null)");
+		try {
+			assertError(book(), 409, "RESOURCE_CONFLICT");
+			assertInventory(CAPACITY, 0);
+			assertKeyCount(0);
+		} finally {
+			jdbc.execute("alter table booking_idempotency drop constraint " + constraint);
+		}
+		book().andExpect(status().isCreated());
+		assertInventory(0, 1);
+		assertKeyCount(1);
+	}
+
+	@Test
+	void claimLockTimeoutIsRetryableAfterTheHolderRollsBack() throws Exception {
+		try (Connection holder = dataSource.getConnection()) {
+			holder.setAutoCommit(false);
+			try (var insert = holder.prepareStatement("""
+					insert into booking_idempotency (idempotency_key, request_fingerprint, created_at) values (?, ?, ?)
+					""")) {
+				insert.setString(1, key);
+				insert.setString(2, "0".repeat(64));
+				insert.setObject(3, OffsetDateTime.parse("2027-01-01T00:00:00Z"));
+				assertEquals(1, insert.executeUpdate());
+				assertError(book(), 503, "IDEMPOTENCY_RETRY_LATER");
+			} finally {
+				holder.rollback();
+			}
+		}
+		assertInventory(CAPACITY, 0);
+		assertKeyCount(0);
+		book().andExpect(status().isCreated());
+		assertInventory(0, 1);
+		assertKeyCount(1);
+	}
+
+	@Test
+	void schemaRejectsIncompleteSnapshotsAndUnknownBookings() {
+		var creationTime = OffsetDateTime.parse("2027-01-01T00:00:00Z");
+		assertThrows(DataIntegrityViolationException.class, () -> jdbc.update("""
+				insert into booking_idempotency (idempotency_key, request_fingerprint, created_at, response_status)
+				values (?, ?, ?, 201)
+				""", key, "0".repeat(64), creationTime));
+		assertThrows(DataIntegrityViolationException.class, () -> jdbc.update("""
+				insert into booking_idempotency
+				(idempotency_key, request_fingerprint, created_at, booking_id, response_status, response_body)
+				values (?, ?, ?, ?, 201, '{}')
+				""", key, "0".repeat(64), creationTime, UUID.randomUUID()));
+		assertKeyCount(0);
 	}
 
 	private ResultActions book() throws Exception {
+		return book(key, CAPACITY);
+	}
+
+	private ResultActions book(String requestKey, int quantity) throws Exception {
 		return mvc.perform(post(BOOKING_PATH, guestHouseId)
+				.header("Idempotency-Key", requestKey)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsBytes(
-						new BookingRequest(roomTypeId, STAY_DATE, CAPACITY, "Test Devotee", "0123456789"))));
+						new BookingRequest(roomTypeId, STAY_DATE, quantity, "Test Devotee", "0123456789"))));
+	}
+
+	private void assertKeyCount(int expected) {
+		assertEquals(expected, jdbc.queryForObject("select count(*) from booking_idempotency where idempotency_key = ?",
+				Integer.class, key));
 	}
 
 	private void assertError(ResultActions result, int statusCode, String code) throws Exception {

@@ -45,6 +45,13 @@ public class ApiExceptionHandler {
 		return response(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Request validation failed", request, fieldErrors);
 	}
 
+	@ExceptionHandler(BookingController.InvalidIdempotencyKey.class)
+	public ResponseEntity<ApiErrorResponse> handleInvalidIdempotencyKey(HttpServletRequest request) {
+		return response(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Request validation failed", request,
+				List.of(new ApiErrorResponse.FieldError(BookingController.IDEMPOTENCY_KEY,
+						"Provide one key of 1 to 128 characters using ASCII letters, digits, '.', '_', '~' or '-'")));
+	}
+
 	@ExceptionHandler({ HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class })
 	public ResponseEntity<ApiErrorResponse> handleMalformedRequest(
 			Exception exception, HttpServletRequest request) {
