@@ -176,3 +176,13 @@ OpenSpec configuration and specifications are under [`openspec/`](openspec/).
 The planned work is split into five independent changes: room booking API,
 concurrent double-booking prevention, idempotent retries, booking cancellation,
 and financial-year sequential receipt generation.
+
+## Assessment Pull Requests
+
+| Problem | Description | Pull Request |
+|---------|-------------|--------------|
+| P1 | Room Booking API | [PR 1](https://github.com/rajakhilgithub/tdb-guesthouse-backend/pull/1) |
+| P2 | Prevent Double Booking | [PR 2](https://github.com/rajakhilgithub/tdb-guesthouse-backend/pull/2) |
+| P3 | Idempotent Booking and Safe Retries | [PR 3](https://github.com/rajakhilgithub/tdb-guesthouse-backend/pull/3) |
+| P4 | Booking Cancellation | [PR 4](https://github.com/rajakhilgithub/tdb-guesthouse-backend/pull/4) |
+| P5 | Sequential Receipt Generation | [PR 5](https://github.com/rajakhilgithub/tdb-guesthouse-backend/pull/5) |
