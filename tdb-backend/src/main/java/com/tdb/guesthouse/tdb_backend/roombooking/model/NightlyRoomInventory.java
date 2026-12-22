@@ -78,8 +78,4 @@ public class NightlyRoomInventory {
 	public int getAvailableRooms() {
 		return availableRooms;
 	}
-
-	public void decrementAvailableRooms(int roomCount) {
-		this.availableRooms -= roomCount;
-	}
 }

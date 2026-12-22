@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.util.UUID;
 
 import jakarta.persistence.PersistenceException;
 
@@ -125,6 +126,23 @@ class RoomBookingEntityMappingTests {
 		entityManager.persist(new Booking(inventory, 0, "Test Devotee", "0123456789"));
 
 		assertThrows(PersistenceException.class, entityManager::flush);
+	}
+
+	@Test
+	void reservesOnlyAvailableRoomsAndReloadsUpdatedInventory() {
+		GuestHouse guestHouse = entityManager.persist(new GuestHouse("Reservation House"));
+		RoomType roomType = entityManager.persist(new RoomType(guestHouse, "Standard"));
+		LocalDate stayDate = LocalDate.of(2027, 1, 15);
+		NightlyRoomInventory inventory = entityManager.persist(
+				new NightlyRoomInventory(roomType, stayDate, LocalTime.of(14, 0), 2));
+		UUID inventoryId = inventoryRepository.findScopedId(roomType.getId(), guestHouse.getId(), stayDate)
+				.orElseThrow();
+		assertEquals(inventory.getId(), inventoryId);
+		assertEquals(0, inventoryRepository.reserveRooms(inventoryId, 3));
+		assertEquals(2, inventoryRepository.findById(inventoryId).orElseThrow().getAvailableRooms());
+
+		assertEquals(1, inventoryRepository.reserveRooms(inventoryId, 2));
+		assertEquals(0, inventoryRepository.findForBookingById(inventoryId).orElseThrow().getAvailableRooms());
 	}
 
 	@Test

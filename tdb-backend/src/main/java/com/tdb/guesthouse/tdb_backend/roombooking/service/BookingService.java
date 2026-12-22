@@ -28,18 +28,21 @@ public class BookingService {
 
 	@Transactional
 	public BookingResponse create(UUID guestHouseId, BookingRequest request) {
-		NightlyRoomInventory inventory = inventoryRepository
-				.findByRoomType_IdAndRoomType_GuestHouse_IdAndStayDate(
-						request.roomTypeId(), guestHouseId, request.stayDate())
+		UUID inventoryId = inventoryRepository.findScopedId(request.roomTypeId(), guestHouseId, request.stayDate())
 				.orElseThrow(() -> RoomBookingException.notFound(
 						"NIGHTLY_INVENTORY_NOT_FOUND", "Nightly inventory was not found"));
-		if (request.roomCount() > inventory.getAvailableRooms()) {
+		int affectedRows = inventoryRepository.reserveRooms(inventoryId, request.roomCount());
+		if (affectedRows == 0) {
 			throw RoomBookingException.conflict(
 					"INSUFFICIENT_CAPACITY", "The requested room count exceeds remaining availability");
 		}
+		if (affectedRows != 1) {
+			throw new IllegalStateException("A reservation must update exactly one inventory row");
+		}
 
-		inventory.decrementAvailableRooms(request.roomCount());
-		Booking booking = bookingRepository.save(new Booking(
+		NightlyRoomInventory inventory = inventoryRepository.findForBookingById(inventoryId)
+				.orElseThrow(() -> new IllegalStateException("Reserved inventory could not be loaded"));
+		Booking booking = bookingRepository.saveAndFlush(new Booking(
 				inventory, request.roomCount(), request.devoteeName(), request.devoteePhone()));
 		return response(booking);
 	}
