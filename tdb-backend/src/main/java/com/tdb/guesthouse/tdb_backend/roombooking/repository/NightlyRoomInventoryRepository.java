@@ -38,6 +38,14 @@ public interface NightlyRoomInventoryRepository extends JpaRepository<NightlyRoo
 			""")
 	int reserveRooms(@Param("inventoryId") UUID inventoryId, @Param("roomCount") int roomCount);
 
+	@Modifying(flushAutomatically = true, clearAutomatically = true)
+	@Query("""
+			update NightlyRoomInventory inventory
+			set inventory.availableRooms = inventory.availableRooms + :roomCount
+			where inventory.id = :inventoryId and inventory.availableRooms <= inventory.totalRooms - :roomCount
+			""")
+	int restoreRooms(@Param("inventoryId") UUID inventoryId, @Param("roomCount") int roomCount);
+
 	@EntityGraph(attributePaths = { "roomType", "roomType.guestHouse" })
 	Optional<NightlyRoomInventory> findForBookingById(UUID id);
 }

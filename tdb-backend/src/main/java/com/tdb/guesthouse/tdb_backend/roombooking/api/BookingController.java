@@ -46,8 +46,13 @@ public class BookingController {
 	}
 
 	@GetMapping("/api/v1/bookings/{bookingId}")
-	public BookingResponse get(@PathVariable UUID bookingId) {
+	public BookingDetailsResponse get(@PathVariable UUID bookingId) {
 		return bookingService.get(bookingId);
+	}
+
+	@PostMapping("/api/v1/bookings/{bookingId}/cancel")
+	public BookingDetailsResponse cancel(@PathVariable UUID bookingId) {
+		return bookingService.cancel(bookingId);
 	}
 
 	static final class InvalidIdempotencyKey extends RuntimeException {

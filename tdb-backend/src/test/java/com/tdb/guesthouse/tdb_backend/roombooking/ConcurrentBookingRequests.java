@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
 
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -71,6 +72,40 @@ final class ConcurrentBookingRequests {
 			assertEquals(quantity, reply.body().path("roomCount").asInt());
 		}
 		return reply;
+	}
+
+	static Reply cancel(Exchange exchange, UUID bookingId) throws Exception {
+		return exchange.send("POST", "/api/v1/bookings/" + bookingId + "/cancel", "", null);
+	}
+
+	static void assertCancellationBurst(String mode, List<Reply> replies, JdbcTemplate jdbc, Night night,
+			UUID bookingId, int expectedResponses, Exchange... readers) throws Exception {
+		assertEquals(expectedResponses, replies.size());
+		Reply first = replies.getFirst();
+		assertEquals(200, first.status());
+		assertEquals("CANCELLED", first.body().path("status").asText());
+		assertEquals(bookingId.toString(), first.body().path("bookingId").asText());
+		assertEquals(2, first.body().path("roomCount").asInt());
+		for (Reply reply : replies) {
+			assertEquals(first, reply, "All cancellations must return the same booking and timestamp");
+		}
+		assertEquals(10, jdbc.queryForObject("select available_rooms from nightly_room_inventory where id = ?",
+				Integer.class, night.inventoryId()));
+		assertEquals(1, jdbc.queryForObject("""
+				select count(*) from room_bookings where nightly_inventory_id = ?
+				""", Integer.class, night.inventoryId()));
+		assertEquals(1, jdbc.queryForObject("""
+				select count(*) from room_bookings where id = ? and status = 'CANCELLED' and room_count = 2
+				""", Integer.class, bookingId));
+		var cancelledAt = jdbc.queryForObject("select cancelled_at from room_bookings where id = ?",
+				OffsetDateTime.class, bookingId);
+		assertEquals(CancellationTestClock.BEFORE_CHECK_IN, cancelledAt.toInstant());
+		assertEquals(cancelledAt.toInstant(), OffsetDateTime.parse(first.body().path("cancelledAt").asText()).toInstant());
+		for (Exchange reader : readers) {
+			assertAvailability(reader, night, 10);
+		}
+		System.out.printf("%s cancellation burst -- %d HTTP 200 responses, 0 server errors, 1 cancelled booking, "
+				+ "2 rooms restored, 10 remaining%n", mode, replies.size());
 	}
 
 	static List<Reply> sendTogether(List<Callable<Reply>> requests) throws Exception {
